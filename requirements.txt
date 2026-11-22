@@ -1,6 +1,8 @@
 flask
 numpy
 scipy
+pandas
 scikit-learn
 scikit-image
 opencv-python-headless
+streamlit
