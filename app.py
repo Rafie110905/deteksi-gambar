@@ -1,59 +1,106 @@
 """
 Deteksi RAPI / BERANTAKAN - Flask (kamera realtime, upload, panel admin)
+Disesuaikan dengan notebook: 69 fitur CV (RGB/HSV/Lab, GLCM multi-sudut, arah tepi, LBP, grid 3x3)
++ StandardScaler + SVM RBF (C=5), dievaluasi dengan LOO-CV (anti-overfitting).
+
 Jalankan:  pip install -r requirements.txt  &&  python app.py   ->  http://localhost:5000
 Admin   :  /admin   (password awal: admin123, atau set env ADMIN_PASSWORD)
-Butuh file dataset_base.json di folder yang sama (fitur dari zip rapi/berantakan).
+
+Dataset awal (pilih salah satu, taruh di folder yang sama):
+  - dataset_sepatu_fitur_lengkap.csv   <- hasil notebook bagian 10.3 (langsung dipakai)
+  - dataset_base.json                  <- format internal (14 fitur versi lama TIDAK kompatibel)
 Kamera hanya jalan di HTTPS atau localhost.
 """
-import csv, io, json, os, secrets, shutil, time
-from functools import lru_cache, wraps
+import csv, io, json, os, secrets, time, warnings
+from functools import wraps
 
+import cv2
 import numpy as np
-import scipy.sparse as sp
 from flask import Flask, Response, abort, jsonify, redirect, render_template_string, request, session
-from PIL import Image, ImageOps
 from scipy.stats import skew
-from skimage.feature import graycomatrix, graycoprops
+from skimage.feature import graycomatrix, graycoprops, local_binary_pattern
 from sklearn.metrics import confusion_matrix
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
-from sklearn.neighbors import KNeighborsClassifier
+from sklearn.model_selection import LeaveOneOut, StratifiedKFold, cross_val_predict
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 from werkzeug.security import check_password_hash, generate_password_hash
+
+warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn")   # SVC(probability=True) deprecated di sklearn >=1.9
 
 D = os.path.dirname(os.path.abspath(__file__))
 P = lambda f: os.path.join(D, f)
-S = 256
-LAB = ["rapi", "berantakan"]
-NAMES = ["mean_R", "mean_G", "mean_B", "std_R", "std_G", "std_B", "skew_R", "skew_G", "skew_B",
-         "energi", "entropy", "kontras", "korelasi", "homogenitas"]
+LAB = ["rapi", "berantakan"]                 # indeks 0 = rapi, 1 = berantakan (peluang = berantakan)
 
 
-# ------------------------------------------------------------------ fitur (box-resize 256x256 + GLCM)
-@lru_cache(maxsize=32)
-def _W(n):
-    r, c, v = [], [], []
-    for i in range(S):
-        s, e = i * n / S, (i + 1) * n / S
-        for j in range(int(s), min(int(np.ceil(e)), n)):
-            r.append(i); c.append(j); v.append((min(e, j + 1) - max(s, j)) / (e - s))
-    return sp.csr_matrix((v, (r, c)), shape=(S, n))
+# ------------------------------------------------------------------ fitur (identik dengan notebook 10.2)
+def extract(img_bgr):
+    img = cv2.resize(img_bgr, (256, 256), interpolation=cv2.INTER_AREA)
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float64)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float64)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float64)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    eps = 1e-6
+    f = {}
+
+    for i, ch in enumerate(["r", "g", "b"]):
+        p = rgb[:, :, i].ravel()
+        f[f"mean_{ch}"], f[f"std_{ch}"], f[f"skew_{ch}"] = p.mean(), p.std(), skew(p)
+    f["std_gb"] = f["std_g"] - f["std_b"]
+    f["std_b_over_g"] = f["std_b"] / (f["std_g"] + eps)
+    f["std_b_over_r"] = f["std_b"] / (f["std_r"] + eps)
+    for i, ch in enumerate(["h", "s", "v"]):
+        p = hsv[:, :, i].ravel(); f[f"hsv_mean_{ch}"], f[f"hsv_std_{ch}"] = p.mean(), p.std()
+    for i, ch in enumerate(["l", "a", "b_lab"]):
+        p = lab[:, :, i].ravel(); f[f"lab_mean_{ch}"], f[f"lab_std_{ch}"] = p.mean(), p.std()
+
+    gq = (gray // 4).astype(np.uint8)
+    G = graycomatrix(gq, distances=[1, 3], angles=[0, np.pi / 4, np.pi / 2, 3 * np.pi / 4],
+                     levels=64, symmetric=True, normed=True)
+    for prop in ["contrast", "homogeneity", "energy", "correlation"]:
+        v = graycoprops(G, prop)
+        f[f"glcm_{prop}_mean"], f[f"glcm_{prop}_std"] = v.mean(), v.std()
+        f[f"glcm_{prop}_aniso"] = (v[:, 0].mean() + v[:, 2].mean()) - (v[:, 1].mean() + v[:, 3].mean())
+
+    gx = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
+    mag = np.hypot(gx, gy)
+    ang = (np.arctan2(gy, gx) + np.pi) % np.pi
+    hist, _ = np.histogram(ang, bins=18, range=(0, np.pi), weights=mag)
+    hp = hist / (hist.sum() + eps)
+    f["edge_orient_entropy"] = -np.sum(hp[hp > 0] * np.log2(hp[hp > 0]))
+    f["edge_hv_ratio"] = (hist[0] + hist[9] + hist[-1]) / (hist.sum() + eps)
+    f["edge_density"] = (mag > np.percentile(mag, 85)).mean()
+    f["laplacian_var"] = cv2.Laplacian(gray, cv2.CV_64F).var()
+
+    lbp = local_binary_pattern(gray, P=8, R=1, method="uniform")
+    lh, _ = np.histogram(lbp.ravel(), bins=10, range=(0, 10), density=True)
+    for k in range(10): f[f"lbp_{k}"] = lh[k]
+
+    g = gray.astype(np.float64)
+    f["lr_symmetry_diff"] = np.mean(np.abs(g[:, :128] - np.fliplr(g[:, 128:])))
+    for r in range(3):
+        for c in range(3):
+            f[f"grid_std_{r}_{c}"] = g[r * 85:(r + 1) * 85, c * 85:(c + 1) * 85].std()
+            f[f"grid_edge_{r}_{c}"] = mag[r * 85:(r + 1) * 85, c * 85:(c + 1) * 85].mean()
+    return f
 
 
-def feat(im):
-    a = np.asarray(ImageOps.exif_transpose(im).convert("RGB"), dtype=np.float64)
-    h, w, _ = a.shape
-    t = (_W(w) @ a.transpose(1, 0, 2).reshape(w, -1)).reshape(S, h, 3).transpose(1, 0, 2)
-    t = (_W(h) @ t.reshape(h, -1)).reshape(S, S, 3)
-    ch = t.reshape(-1, 3)
-    g = np.floor(0.299 * t[..., 0] + 0.587 * t[..., 1] + 0.114 * t[..., 2] + 0.5).astype(np.uint8)
-    G = graycomatrix(g, [1], [0, np.pi / 4, np.pi / 2, 3 * np.pi / 4], 256, symmetric=True, normed=True)
-    ent = []
-    for k in range(4):
-        p = G[:, :, 0, k]; p = p[p > 0]; ent.append(-(p * np.log2(p)).sum())
-    gp = lambda x: float(graycoprops(G, x).mean())
-    return [*map(float, ch.mean(0)), *map(float, ch.std(0)), *map(float, skew(ch, axis=0)),
-            gp("energy"), float(np.mean(ent)), gp("contrast"), gp("correlation"), gp("homogeneity")]
+# urutan nama fitur diambil langsung dari extract() supaya selalu sama dengan CSV notebook (69 fitur)
+NAMES = list(extract(np.random.default_rng(0).integers(0, 256, (64, 64, 3), dtype=np.uint8)))
+NF = len(NAMES)
+CI, EI = 2 + NAMES.index("glcm_contrast_mean"), 2 + NAMES.index("edge_orient_entropy")
+
+
+def decode(data):
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)   # sama seperti cv2.imread di notebook
+    if img is None: raise ValueError("gambar tidak valid")
+    return img
+
+
+def feat(img):
+    d = extract(img)
+    return [float(np.nan_to_num(d[n])) for n in NAMES]        # NaN -> 0 (seperti fillna(0) di notebook)
 
 
 # ------------------------------------------------------------------ penyimpanan
@@ -67,28 +114,74 @@ def save(f, obj):
     with open(P(f), "w") as fh: json.dump(obj, fh)
 
 
-if not os.path.exists(P("dataset.json")) and os.path.exists(P("dataset_base.json")):
-    shutil.copy(P("dataset_base.json"), P("dataset.json"))
-DS = load("dataset.json", [])            # [label, nama, 14 fitur]
+def valid(rows): return bool(rows) and all(len(r) == 2 + NF for r in rows)
+
+
+def from_csv(path):
+    rows = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        rd = csv.DictReader(fh)
+        if not set(NAMES) <= set(rd.fieldnames or []): return []
+        for d in rd:
+            lab = {"rapi": 0, "berantakan": 1}.get(str(d.get("label", "")).strip().lower())
+            if lab is None: continue
+            rows.append([lab, d.get("id_gambar") or "-", *[float(np.nan_to_num(float(d[n] or 0))) for n in NAMES]])
+    return rows
+
+
+def base_rows():
+    rows = load("dataset_base.json", [])
+    if valid(rows): return rows
+    if os.path.exists(P("dataset_sepatu_fitur_lengkap.csv")):
+        return from_csv(P("dataset_sepatu_fitur_lengkap.csv"))
+    return []
+
+
+DS = load("dataset.json", [])                 # [label, nama, 69 fitur]
+if not valid(DS):                             # dataset lama (14 fitur) / kosong -> ganti dataset dasar
+    DS = base_rows(); save("dataset.json", DS)
+if not DS:
+    print("PERINGATAN: dataset kosong. Taruh dataset_sepatu_fitur_lengkap.csv (hasil notebook) di folder app.")
 LOG = load("log.json", [])
 CFG = load("config.json", {})
-CFG.setdefault("k", 5)
+CFG.setdefault("C", 5.0)                      # C terbaik dari notebook (LOO-CV 86%)
 CFG.setdefault("secret", secrets.token_hex(16))
 CFG.setdefault("pw", generate_password_hash(os.environ.get("ADMIN_PASSWORD", "admin123")))
 save("config.json", CFG)
-MODEL = None
+MODEL, CVRES = None, None
+
+
+def make(proba=False):
+    kw = {"probability": True} if proba else {}     # CV cukup predict() (sama dengan notebook); proba hanya untuk model final
+    return make_pipeline(StandardScaler(), SVC(C=CFG["C"], kernel="rbf", gamma="scale", random_state=42, **kw))
 
 
 def train():
-    global MODEL
+    global MODEL, CVRES
     save("dataset.json", DS)
-    y = [r[0] for r in DS]
-    if len(set(y)) < 2: MODEL = None; return
-    MODEL = make_pipeline(StandardScaler(), KNeighborsClassifier(min(CFG["k"], len(DS)), weights="distance"))
-    MODEL.fit([r[2:] for r in DS], y)
+    CVRES = None
+    y = np.array([r[0] for r in DS])
+    if len(y) == 0 or np.bincount(y, minlength=2).min() < 5: MODEL = None; return   # Platt scaling butuh >=5/kelas
+    MODEL = make(True).fit(np.array([r[2:] for r in DS]), y)
 
 
 def prob(f): return float(MODEL.predict_proba([f])[0][1])     # peluang berantakan
+
+
+def cv_report():
+    """Validasi silang (LOO bila data <=300, selain itu 10-fold) + akurasi latih untuk mengukur overfitting."""
+    global CVRES
+    if CVRES is None:
+        X, y = np.array([r[2:] for r in DS]), np.array([r[0] for r in DS])
+        if len(y) >= 10 and np.bincount(y, minlength=2).min() >= 5:
+            loo = len(y) <= 300
+            pr = cross_val_predict(make(), X, y, cv=LeaveOneOut() if loo else StratifiedKFold(10, shuffle=True, random_state=42))
+            tr = make().fit(X, y).predict(X)
+            CVRES = {"acc": float((pr == y).mean() * 100), "train": float((tr == y).mean() * 100),
+                     "cm": confusion_matrix(y, pr).tolist(), "how": "LOO-CV" if loo else "10-fold CV"}
+        else:
+            CVRES = {}
+    return CVRES
 
 
 train()
@@ -117,7 +210,7 @@ async function send(blob,log,name){const f=new FormData();f.append("img",blob,na
 async function loop(){if(!st)return;const v=$("v");
  if(v.videoWidth){const s=Math.min(1,480/v.videoWidth),c=document.createElement("canvas");c.width=v.videoWidth*s;c.height=v.videoHeight*s;c.getContext("2d").drawImage(v,0,0,c.width,c.height);
   lastBlob=await new Promise(r=>c.toBlob(r,"image/jpeg",.9));try{buf.push(await send(lastBlob,false));if(buf.length>5)buf.shift();show(buf.reduce((a,b)=>a+b)/buf.length);$("bl").classList.remove("h")}catch{$("t").textContent="Server tidak merespons"}}
- setTimeout(loop,150)}
+ setTimeout(loop,300)}
 $("bc").onclick=async()=>{if(st){st.getTracks().forEach(t=>t.stop());st=null;$("v").classList.add("h");$("bc").textContent="📷 Nyalakan kamera";return}
  try{st=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"},audio:false})}catch(e){$("t").textContent="Kamera gagal: "+e.message;return}
  $("v").srcObject=st;await $("v").play();$("v").classList.remove("h");$("pv").classList.add("h");$("bc").textContent="⏹ Matikan kamera";buf=[];loop()};
@@ -137,8 +230,7 @@ def api_predict():
     f = request.files.get("img")
     if f is None or MODEL is None: abort(400)
     try:
-        im = Image.open(f.stream); im.load(); im.draft("RGB", (2048, 2048))
-        fe = feat(im)
+        fe = feat(decode(f.read()))
     except Exception:
         abort(400)
     p = prob(fe)
@@ -160,11 +252,15 @@ table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px so
 {% else %}<nav>{% for k,v in tabs %}<a href="/admin?t={{k}}" class="{{'on' if k==t}}">{{v}}</a>{% endfor %}<a href=/admin/logout>Keluar</a></nav>
 {% if msg %}<div class=c>{{ msg }}</div>{% endif %}<div class=c>
 {% if t=='s' %}<div class=g><div><span class=m>Total data</span><b>{{n}}</b></div><div><span class=m>Rapi</span><b>{{n0}}</b></div><div><span class=m>Berantakan</span><b>{{n1}}</b></div><div><span class=m>Riwayat</span><b>{{nl}}</b></div></div>
-{% if cv %}<h3>Akurasi 5-fold CV (k={{k}}): {{ '%.1f'|format(cv[0]) }}%</h3><table><tr><th></th><th>Pred rapi</th><th>Pred berantakan</th></tr><tr><td>Aktual rapi</td><td>{{cv[1][0][0]}}</td><td>{{cv[1][0][1]}}</td></tr><tr><td>Aktual berantakan</td><td>{{cv[1][1][0]}}</td><td>{{cv[1][1][1]}}</td></tr></table>{% endif %}
+<p class=m>Model: SVM RBF (C={{C}}) &middot; {{nf}} fitur &middot; StandardScaler</p>
+{% if cv %}<h3>Akurasi {{cv.how}}: {{ '%.1f'|format(cv.acc) }}%</h3>
+<p class=m>Akurasi data latih {{ '%.1f'|format(cv.train) }}% &rarr; selisih {{ '%.1f'|format(cv.train-cv.acc) }} poin (makin kecil, makin sedikit overfitting).</p>
+<table><tr><th></th><th>Pred rapi</th><th>Pred berantakan</th></tr><tr><td>Aktual rapi</td><td>{{cv.cm[0][0]}}</td><td>{{cv.cm[0][1]}}</td></tr><tr><td>Aktual berantakan</td><td>{{cv.cm[1][0]}}</td><td>{{cv.cm[1][1]}}</td></tr></table>
+{% else %}<p class=m>Validasi butuh minimal 10 data dan &ge;5 gambar per kelas.</p>{% endif %}
 {% elif t=='d' %}<form method=post action=/admin/add enctype=multipart/form-data><input type=hidden name=csrf value="{{csrf}}"><select name=label><option value=0>Rapi</option><option value=1>Berantakan</option></select> <input type=file name=imgs accept="image/*" multiple required> <button class=p>Tambah</button></form>
 <p><a href=/admin/export.csv>Ekspor CSV</a> | <form method=post action=/admin/reset style="display:inline" onsubmit="return confirm('Reset ke dataset awal?')"><input type=hidden name=csrf value="{{csrf}}"><button class=d>Reset dataset</button></form></p>
-<div class=w><table><tr><th>#</th><th>Nama</th><th>Label</th><th>kontras</th><th>entropy</th><th></th></tr>{% for r in ds %}<tr><td>{{loop.index}}</td><td>{{r[1]}}</td><td>{{lab[r[0]]}}</td><td>{{'%.1f'|format(r[13])}}</td><td>{{'%.2f'|format(r[12])}}</td><td><form method=post action="/admin/del/{{loop.index0}}"><input type=hidden name=csrf value="{{csrf}}"><button class=d>Hapus</button></form></td></tr>{% endfor %}</table></div>
-{% elif t=='c' %}<form method=post action=/admin/k><input type=hidden name=csrf value="{{csrf}}">Nilai k (KNN) <input type=number name=k min=1 max=25 value="{{k}}" style="width:80px"> <button class=p>Simpan</button></form><hr>
+<div class=w><table><tr><th>#</th><th>Nama</th><th>Label</th><th>kontras GLCM</th><th>entropi tepi</th><th></th></tr>{% for r in ds %}<tr><td>{{loop.index}}</td><td>{{r[1]}}</td><td>{{lab[r[0]]}}</td><td>{{'%.2f'|format(r[ci])}}</td><td>{{'%.2f'|format(r[ei])}}</td><td><form method=post action="/admin/del/{{loop.index0}}"><input type=hidden name=csrf value="{{csrf}}"><button class=d>Hapus</button></form></td></tr>{% endfor %}</table></div>
+{% elif t=='c' %}<form method=post action=/admin/c><input type=hidden name=csrf value="{{csrf}}">Parameter C (SVM) <input type=number name=c min=0.1 max=100 step=0.1 value="{{C}}" style="width:90px"> <button class=p>Simpan</button> <span class=m>C kecil = lebih sederhana (kurang overfit), C besar = lebih menempel ke data latih. Cek efeknya di tab Ringkasan.</span></form><hr>
 <form method=post action=/admin/pw><input type=hidden name=csrf value="{{csrf}}"><input type=password name=pw placeholder="Password baru (min 6)"> <button>Ganti password</button></form>
 {% else %}<p><a href=/admin/log.csv>Ekspor CSV</a> | <form method=post action=/admin/clearlog style="display:inline"><input type=hidden name=csrf value="{{csrf}}"><button class=d>Hapus semua</button></form></p>
 <div class=w><table><tr><th>Waktu</th><th>Sumber</th><th>Hasil</th><th>Keyakinan</th></tr>{% for r in log %}<tr><td>{{r.t}}</td><td>{{r.n}}</td><td>{{r.l}}</td><td>{{r.c}}%</td></tr>{% else %}<tr><td colspan=4 class=m>Kosong</td></tr>{% endfor %}</table></div>{% endif %}
@@ -183,15 +279,11 @@ def need_admin(fn):
 
 def page(t="s", msg=""):
     ok = bool(session.get("adm"))
-    cv = None
-    if ok and t == "s" and MODEL is not None and len(DS) >= 10:
-        X, y = np.array([r[2:] for r in DS]), np.array([r[0] for r in DS])
-        m = make_pipeline(StandardScaler(), KNeighborsClassifier(CFG["k"], weights="distance"))
-        pr = cross_val_predict(m, X, y, cv=StratifiedKFold(5, shuffle=True, random_state=1))
-        cv = (float((pr == y).mean() * 100), confusion_matrix(y, pr).tolist())
+    cv = cv_report() if ok and t == "s" and MODEL is not None else None
     n1 = sum(r[0] for r in DS)
-    return render_template_string(ADM, ok=ok, msg=msg, t=t, tabs=TABS, ds=DS, lab=LAB, log=LOG, k=CFG["k"],
-                                  n=len(DS), n1=n1, n0=len(DS) - n1, nl=len(LOG), cv=cv, csrf=session.get("csrf", ""))
+    return render_template_string(ADM, ok=ok, msg=msg, t=t, tabs=TABS, ds=DS, lab=LAB, log=LOG, C=CFG["C"], nf=NF,
+                                  n=len(DS), n1=n1, n0=len(DS) - n1, nl=len(LOG), cv=cv, ci=CI, ei=EI,
+                                  csrf=session.get("csrf", ""))
 
 
 @app.get("/admin")
@@ -217,7 +309,7 @@ def add():
     lab, n = int(request.form["label"] == "1"), 0
     for f in request.files.getlist("imgs"):
         try:
-            im = Image.open(f.stream); im.load(); DS.append([lab, f.filename, *feat(im)]); n += 1
+            DS.append([lab, f.filename, *feat(decode(f.read()))]); n += 1
         except Exception: pass
     train(); return page("d", f"{n} gambar ditambahkan, model dilatih ulang.")
 
@@ -232,14 +324,18 @@ def delete(i):
 @app.post("/admin/reset")
 @need_admin
 def reset():
-    DS[:] = load("dataset_base.json", DS); train(); return page("d", "Dataset dikembalikan.")
+    rows = base_rows()
+    if rows: DS[:] = rows
+    train(); return page("d", "Dataset dikembalikan." if rows else "Dataset dasar tidak ditemukan.")
 
 
-@app.post("/admin/k")
+@app.post("/admin/c")
 @need_admin
-def setk():
-    CFG["k"] = max(1, min(25, int(request.form.get("k", 5)))); save("config.json", CFG); train()
-    return page("c", "Nilai k disimpan.")
+def setc():
+    try: CFG["C"] = round(max(0.1, min(100.0, float(request.form.get("c", 5)))), 2)
+    except ValueError: return page("c", "Nilai C tidak valid.")
+    save("config.json", CFG); train()
+    return page("c", "Nilai C disimpan, model dilatih ulang.")
 
 
 @app.post("/admin/pw")
@@ -261,9 +357,9 @@ def _csv(rows, head):
 
 @app.get("/admin/export.csv")
 @need_admin
-def export():
-    return Response(_csv([[*r[2:], LAB[r[0]]] for r in DS], NAMES + ["label"]), mimetype="text/csv",
-                    headers={"Content-Disposition": "attachment; filename=fitur_lengkap.csv"})
+def export():                                   # format sama dengan dataset_sepatu_fitur_lengkap.csv (bisa dimuat ulang)
+    return Response(_csv([[r[1], *r[2:], LAB[r[0]]] for r in DS], ["id_gambar"] + NAMES + ["label"]), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=dataset_sepatu_fitur_lengkap.csv"})
 
 
 @app.get("/admin/log.csv")
