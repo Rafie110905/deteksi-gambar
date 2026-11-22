@@ -1,8 +1,12 @@
 flask
+werkzeug
 numpy
 scipy
 pandas
+Pillow
 scikit-learn
 scikit-image
 opencv-python-headless
-streamlit
+streamlit>=1.45.0
+streamlit-webrtc>=0.47.7
+av
