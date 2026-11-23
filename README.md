@@ -291,7 +291,7 @@ Bertanggung jawab mengelola seluruh baca/tulis data secara thread-safe (`threadi
   - **Pencatatan Scan Publik (Append-Only)**: `record_scan(...)` — Menyimpan thumbnail JPEG bersih ber-UUID ke `data/captures/` dan memasukkan baris baru ke `scan_history` (dengan FIFO pruning maksimal 2.000 baris agar disk tidak penuh).
   - **Operasi Khusus Admin (Wajib `require_admin_token`)**:
     - Riwayat: `list_history()`, `get_history_stats()`, `read_capture_bytes()`, `delete_history_item()`, `clear_history()`, `export_history_csv()`.
-    - Dataset: `list_dataset_rows()`, `add_dataset_images()`, `delete_dataset_row()`, `import_dataset_csv_69()`, `import_dataset_zip_69()` (dengan proteksi Zip Slip & Zip Bomb maks 200 MB / 2.000 file), `reset_dataset()`, `export_dataset_csv()`.
+    - Dataset: `get_available_schemas()`, `set_active_schema()` (pindah bolak-balik `cv69` ↔ `nb14` ↔ `legacy14`), `list_dataset_rows()`, `add_dataset_images()`, `delete_dataset_row()`, `import_dataset_csv_auto()` (deteksi otomatis CSV 69 fitur atau 14 fitur `dataset_sepatu_dengan_id.csv`), `import_dataset_csv_69()`, `import_dataset_zip_69()` (dengan proteksi Zip Slip & Zip Bomb maks 200 MB / 2.000 file), `reset_dataset(target_schema=...)`, `export_dataset_csv()`.
     - Pengaturan: `set_svm_c()`, `save_admin_password_hash_internal()`.
   - **Proteksi Path**: `_safe_capture_path(filename)` memastikan file yang dibaca/dihapus hanya `.jpg` yang benar-benar berada di dalam `data/captures/`.
 

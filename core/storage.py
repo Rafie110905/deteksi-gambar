@@ -192,43 +192,18 @@ class StorageManager:
                 self._set_setting(conn, "admin_pw_hash", pw_hash)
                 self._set_setting(conn, "is_default_pw", is_default)
 
-            # 3. Bootstrap dataset awal & sinkronisasi otomatis CSV notebook yang baru ditaruh di folder
-            c69 = conn.execute(
-                "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (SCHEMA_69,)
-            ).fetchone()["c"]
-            c_nb14 = conn.execute(
-                "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (SCHEMA_NB14,)
-            ).fetchone()["c"]
-            ds_count = conn.execute("SELECT COUNT(*) AS c FROM dataset_rows").fetchone()["c"]
+            # 3. Bootstrap & sinkronisasi semua dataset bawaan yang ada di folder (cv69, nb14, legacy14)
+            imported_any = self._sync_bundled_files_locked(conn)
+            if imported_any > 0:
+                self._bump_dataset_version(conn)
 
-            if ds_count == 0:
-                imported = self._import_default_files_locked(conn)
-                if imported > 0:
-                    self._bump_dataset_version(conn)
-            else:
-                # Jika user menaruh CSV resmi notebook di folder setelah app pernah dijalankan, impor otomatis
-                csv69 = self.base_dir / "dataset_sepatu_fitur_lengkap.csv"
-                csv14 = self.base_dir / "dataset_sepatu_dengan_id.csv"
-                if c69 == 0 and csv69.exists():
-                    rows = self._parse_csv_by_schema(csv69.read_bytes(), SCHEMA_69)
-                    if rows:
-                        now = time.strftime("%Y-%m-%d %H:%M:%S")
-                        conn.executemany(
-                            "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
-                            "VALUES (?, ?, ?, ?, ?)",
-                            [(SCHEMA_69, lab, name, json.dumps(vec), now) for lab, name, vec in rows],
-                        )
-                        self._bump_dataset_version(conn)
-                elif c69 == 0 and c_nb14 == 0 and csv14.exists():
-                    rows = self._parse_csv_by_schema(csv14.read_bytes(), SCHEMA_NB14)
-                    if rows:
-                        now = time.strftime("%Y-%m-%d %H:%M:%S")
-                        conn.executemany(
-                            "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
-                            "VALUES (?, ?, ?, ?, ?)",
-                            [(SCHEMA_NB14, lab, name, json.dumps(vec), now) for lab, name, vec in rows],
-                        )
-                        self._bump_dataset_version(conn)
+            # Inisialisasi active_schema bila belum diset (prioritas: cv69 -> nb14 -> legacy14)
+            cur_active = conn.execute(
+                "SELECT value FROM settings WHERE key = 'active_schema'"
+            ).fetchone()
+            if not cur_active:
+                best = self._pick_default_schema_locked(conn)
+                self._set_setting(conn, "active_schema", best)
 
             # 4. Migrasi log.json lama sekali saja jika scan_history kosong
             hist_count = conn.execute("SELECT COUNT(*) AS c FROM scan_history").fetchone()["c"]
@@ -279,80 +254,112 @@ class StorageManager:
             if not conn.execute("SELECT 1 FROM settings WHERE key = 'dataset_version'").fetchone():
                 self._set_setting(conn, "dataset_version", "1")
 
-    def _import_default_files_locked(self, conn: sqlite3.Connection) -> int:
-        """
-        Memuat dataset awal sesuai prioritas:
-        1. dataset_sepatu_fitur_lengkap.csv (69 fitur — Notebook Bagian 10.3)
-        2. dataset_sepatu_dengan_id.csv / dataset_sepatu.csv (14 fitur — Notebook Bagian 5)
-        3. dataset.json / dataset_base.json (fallback)
-        """
+    def _pick_default_schema_locked(self, conn: sqlite3.Connection) -> str:
+        for candidate in (SCHEMA_69, SCHEMA_NB14, SCHEMA_14):
+            cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (candidate,)
+            ).fetchone()["c"]
+            if cnt > 0:
+                return candidate
+        return SCHEMA_NB14
+
+    def _import_schema_from_disk_locked(self, conn: sqlite3.Connection, schema: str) -> int:
+        """Memuat satu skema tertentu dari file bawaan di folder proyek."""
         now = time.strftime("%Y-%m-%d %H:%M:%S")
 
-        # Prioritas 1: CSV 69 fitur (hasil notebook 10.3)
-        csv69_path = self.base_dir / "dataset_sepatu_fitur_lengkap.csv"
-        if csv69_path.exists():
-            rows = self._parse_csv_by_schema(csv69_path.read_bytes(), SCHEMA_69)
-            if rows:
-                conn.executemany(
-                    "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    [(SCHEMA_69, lab, name, json.dumps(vec), now) for lab, name, vec in rows],
-                )
-                return len(rows)
-
-        # Prioritas 2: CSV 14 fitur resmi notebook (dataset_sepatu_dengan_id.csv / dataset_sepatu.csv)
-        for csv_name in ("dataset_sepatu_dengan_id.csv", "dataset_sepatu.csv"):
-            csv14_path = self.base_dir / csv_name
-            if csv14_path.exists():
+        if schema == SCHEMA_69:
+            csv69_path = self.base_dir / "dataset_sepatu_fitur_lengkap.csv"
+            if csv69_path.exists():
                 try:
-                    rows = self._parse_csv_by_schema(csv14_path.read_bytes(), SCHEMA_NB14)
+                    rows = self._parse_csv_by_schema(csv69_path.read_bytes(), SCHEMA_69)
                 except ValueError:
                     rows = []
                 if rows:
                     conn.executemany(
                         "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
                         "VALUES (?, ?, ?, ?, ?)",
-                        [(SCHEMA_NB14, lab, name, json.dumps(vec), now) for lab, name, vec in rows],
+                        [(SCHEMA_69, lab, name, json.dumps(vec), now) for lab, name, vec in rows],
                     )
                     return len(rows)
+            return 0
 
-        # Prioritas 3: dataset.json / dataset_base.json (bisa 69 fitur atau 14 fitur legacy)
-        for fname in ("dataset.json", "dataset_base.json"):
-            jpath = self.base_dir / fname
-            if not jpath.exists():
-                continue
-            try:
-                raw = json.loads(jpath.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if not isinstance(raw, list) or not raw:
-                continue
-            row_len = len(raw[0]) if isinstance(raw[0], list) else 0
-            if row_len == 2 + len(CV_69_NAMES):
-                schema = SCHEMA_69
-            elif row_len == 2 + len(LEGACY_14_NAMES):
-                schema = SCHEMA_14
-            else:
-                continue
+        if schema == SCHEMA_NB14:
+            for csv_name in ("dataset_sepatu_dengan_id.csv", "dataset_sepatu.csv"):
+                csv14_path = self.base_dir / csv_name
+                if csv14_path.exists():
+                    try:
+                        rows = self._parse_csv_by_schema(csv14_path.read_bytes(), SCHEMA_NB14)
+                    except ValueError:
+                        rows = []
+                    if rows:
+                        conn.executemany(
+                            "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
+                            "VALUES (?, ?, ?, ?, ?)",
+                            [(SCHEMA_NB14, lab, name, json.dumps(vec), now) for lab, name, vec in rows],
+                        )
+                        return len(rows)
+            return 0
 
-            valid_rows = []
-            for r in raw:
-                if not isinstance(r, list) or len(r) != row_len:
+        if schema == SCHEMA_14:
+            for fname in ("dataset_base.json", "dataset.json"):
+                jpath = self.base_dir / fname
+                if not jpath.exists():
                     continue
-                lab = int(r[0])
-                if lab not in (0, 1):
+                try:
+                    raw = json.loads(jpath.read_text(encoding="utf-8"))
+                except Exception:
                     continue
-                name = str(r[1] or "-")[:160]
-                vec = [float(np.nan_to_num(float(v))) for v in r[2:]]
-                valid_rows.append((schema, lab, name, json.dumps(vec), now))
-            if valid_rows:
-                conn.executemany(
-                    "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    valid_rows,
-                )
-                return len(valid_rows)
+                if not isinstance(raw, list) or not raw:
+                    continue
+                row_len = len(raw[0]) if isinstance(raw[0], list) else 0
+                if row_len != 2 + len(LEGACY_14_NAMES):
+                    continue
+                valid_rows = []
+                for r in raw:
+                    if not isinstance(r, list) or len(r) != row_len:
+                        continue
+                    lab = int(r[0])
+                    if lab not in (0, 1):
+                        continue
+                    name = str(r[1] or "-")[:160]
+                    vec = [float(np.nan_to_num(float(v))) for v in r[2:]]
+                    valid_rows.append((SCHEMA_14, lab, name, json.dumps(vec), now))
+                if valid_rows:
+                    conn.executemany(
+                        "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        valid_rows,
+                    )
+                    return len(valid_rows)
         return 0
+
+    def _sync_bundled_files_locked(self, conn: sqlite3.Connection) -> int:
+        """Memastikan semua file dataset bawaan yang ada di folder terimpor ke skema masing-masing bila kosong."""
+        total = 0
+        for schema in (SCHEMA_69, SCHEMA_NB14, SCHEMA_14):
+            cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (schema,)
+            ).fetchone()["c"]
+            if cnt == 0:
+                total += self._import_schema_from_disk_locked(conn, schema)
+        return total
+
+    @staticmethod
+    def _detect_csv_schema(csv_bytes: bytes) -> str:
+        """Mendeteksi otomatis apakah CSV berisi 69 fitur (`cv69`) atau 14 fitur notebook (`nb14`)."""
+        text = csv_bytes.decode("utf-8-sig", errors="replace")
+        reader = csv.DictReader(io.StringIO(text))
+        fieldnames = set(reader.fieldnames or [])
+        if "label" not in fieldnames:
+            raise ValueError("CSV wajib memiliki kolom `label` ('rapi' / 'berantakan').")
+        if set(CV_69_NAMES) <= fieldnames:
+            return SCHEMA_69
+        if set(NB_14_NAMES) <= fieldnames:
+            return SCHEMA_NB14
+        raise ValueError(
+            "Format CSV tidak dikenali. Gunakan `dataset_sepatu_fitur_lengkap.csv` (69 fitur) "
+            "atau `dataset_sepatu_dengan_id.csv` (14 fitur notebook)."
+        )
 
     @staticmethod
     def _parse_csv_by_schema(
@@ -411,15 +418,43 @@ class StorageManager:
         return self._get_setting("dataset_version", "1")
 
     def get_active_schema(self) -> str:
-        """Memilih skema aktif: prioritas `cv69` -> `nb14` -> `legacy14`."""
+        """Mengembalikan skema aktif pilihan Admin (jika tersedia di DB), atau fallback prioritas."""
+        preferred = self._get_setting("active_schema", "")
         with self._connect() as conn:
-            for candidate in (SCHEMA_69, SCHEMA_NB14):
+            if preferred in (SCHEMA_69, SCHEMA_NB14, SCHEMA_14):
                 cnt = conn.execute(
-                    "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (candidate,)
+                    "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (preferred,)
                 ).fetchone()["c"]
                 if cnt > 0:
-                    return candidate
-            return SCHEMA_14
+                    return preferred
+            return self._pick_default_schema_locked(conn)
+
+    def get_available_schemas(self, admin_token: Optional[str]) -> Dict[str, int]:
+        """Mengembalikan jumlah data per skema yang tersedia di database (khusus Admin)."""
+        require_admin_token(admin_token)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT schema_name, COUNT(*) AS c FROM dataset_rows GROUP BY schema_name"
+            ).fetchall()
+        counts = {str(r["schema_name"]): int(r["c"]) for r in rows if int(r["c"]) > 0}
+        return {k: counts[k] for k in (SCHEMA_69, SCHEMA_NB14, SCHEMA_14) if k in counts}
+
+    def set_active_schema(self, admin_token: Optional[str], schema: str) -> str:
+        """Mengganti skema dataset aktif (cv69 / nb14 / legacy14) dan memicu retrain otomatis."""
+        require_admin_token(admin_token)
+        if schema not in (SCHEMA_69, SCHEMA_NB14, SCHEMA_14):
+            raise ValueError(f"Skema tidak valid: {schema}")
+        with self._lock, self._connect() as conn:
+            cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (schema,)
+            ).fetchone()["c"]
+            if cnt == 0:
+                imported = self._import_schema_from_disk_locked(conn, schema)
+                if imported == 0:
+                    raise ValueError(f"Dataset untuk skema `{schema}` tidak tersedia.")
+            self._set_setting(conn, "active_schema", schema)
+            self._bump_dataset_version(conn)
+        return schema
 
     def get_training_arrays(self, schema: Optional[str] = None) -> Tuple[str, np.ndarray, np.ndarray]:
         """Mengembalikan `(active_schema, X, y)` untuk melatih model."""
@@ -745,6 +780,32 @@ class StorageManager:
                 return True
             return False
 
+    def import_dataset_csv_auto(
+        self, admin_token: Optional[str], csv_bytes: bytes, replace_existing: bool = True
+    ) -> Tuple[str, int]:
+        """
+        Mendeteksi otomatis format CSV (`cv69` 69 fitur atau `nb14` 14 fitur notebook),
+        mengimpornya ke database, dan langsung mengaktifkan skema tersebut.
+        """
+        require_admin_token(admin_token)
+        schema = self._detect_csv_schema(csv_bytes)
+        parsed = self._parse_csv_by_schema(csv_bytes, schema)
+        if not parsed:
+            raise ValueError("CSV tidak memiliki baris valid dengan label 'rapi' atau 'berantakan'.")
+
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._connect() as conn:
+            if replace_existing:
+                conn.execute("DELETE FROM dataset_rows WHERE schema_name = ?", (schema,))
+            conn.executemany(
+                "INSERT INTO dataset_rows(schema_name, label, image_name, features_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [(schema, lab, name, json.dumps(vec), now) for lab, name, vec in parsed],
+            )
+            self._set_setting(conn, "active_schema", schema)
+            self._bump_dataset_version(conn)
+        return schema, len(parsed)
+
     def import_dataset_csv_69(
         self, admin_token: Optional[str], csv_bytes: bytes, replace_existing: bool = True
     ) -> int:
@@ -763,6 +824,7 @@ class StorageManager:
                 "VALUES (?, ?, ?, ?, ?)",
                 [(SCHEMA_69, lab, name, json.dumps(vec), now) for lab, name, vec in parsed],
             )
+            self._set_setting(conn, "active_schema", SCHEMA_69)
             self._bump_dataset_version(conn)
         return len(parsed)
 
@@ -851,18 +913,39 @@ class StorageManager:
                 "VALUES (?, ?, ?, ?, ?)",
                 [(SCHEMA_69, lab, name, json.dumps(vec), now) for lab, name, vec in extracted_rows],
             )
+            self._set_setting(conn, "active_schema", SCHEMA_69)
             self._bump_dataset_version(conn)
 
         return len(extracted_rows), skipped
 
-    def reset_dataset(self, admin_token: Optional[str]) -> Tuple[str, int]:
-        """Mereset dataset kembali ke file bawaan folder proyek."""
+    def reset_dataset(
+        self, admin_token: Optional[str], target_schema: Optional[str] = None
+    ) -> Tuple[str, int]:
+        """
+        Mereset dataset kembali ke file bawaan folder proyek.
+        Jika `target_schema` ditentukan (`cv69`, `nb14`, `legacy14`), skema tersebut
+        dimuat ulang dari disk dan langsung dijadikan skema aktif.
+        """
         require_admin_token(admin_token)
         with self._lock, self._connect() as conn:
+            if target_schema in (SCHEMA_69, SCHEMA_NB14, SCHEMA_14):
+                conn.execute("DELETE FROM dataset_rows WHERE schema_name = ?", (target_schema,))
+                count = self._import_schema_from_disk_locked(conn, target_schema)
+                if count == 0:
+                    raise ValueError(f"File bawaan untuk skema `{target_schema}` tidak ditemukan di folder.")
+                self._set_setting(conn, "active_schema", target_schema)
+                self._bump_dataset_version(conn)
+                return target_schema, count
+
             conn.execute("DELETE FROM dataset_rows")
-            count = self._import_default_files_locked(conn)
+            self._sync_bundled_files_locked(conn)
+            best = self._pick_default_schema_locked(conn)
+            self._set_setting(conn, "active_schema", best)
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM dataset_rows WHERE schema_name = ?", (best,)
+            ).fetchone()["c"]
             self._bump_dataset_version(conn)
-        return self.get_active_schema(), count
+        return best, int(count)
 
     def export_dataset_csv(self, admin_token: Optional[str], schema: Optional[str] = None) -> Tuple[str, bytes]:
         require_admin_token(admin_token)

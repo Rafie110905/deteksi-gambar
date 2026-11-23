@@ -190,13 +190,24 @@ def test_storage_bootstrap_model_and_upgrade() -> None:
         reimported = storage.import_dataset_csv_69(token, exp_csv, replace_existing=True)
         assert reimported == 12
 
-        # Train & predict on cv69
+        # Switch back to nb14 (dataset_sepatu_dengan_id.csv) & auto-import nb14 CSV!
+        avail = storage.get_available_schemas(token)
+        assert SCHEMA_69 in avail and SCHEMA_NB14 in avail
+        storage.set_active_schema(token, SCHEMA_NB14)
+        assert storage.get_active_schema() == SCHEMA_NB14
+        nb14_csv = (PROJECT_ROOT / "dataset_sepatu_dengan_id.csv").read_bytes()
+        det_schema, det_n = storage.import_dataset_csv_auto(token, nb14_csv, replace_existing=True)
+        assert det_schema == SCHEMA_NB14 and det_n == 194
+        assert storage.get_active_schema() == SCHEMA_NB14
+
+        # Switch back to cv69 and train/predict
+        storage.set_active_schema(token, SCHEMA_69)
         s69, X69, y69 = storage.get_training_arrays()
         clf69 = ShoeClassifier(s69, c_value=5.0).fit(X69, y69)
         assert clf69.is_ready
         pred69 = clf69.predict_image(img)
         assert pred69.schema_name == SCHEMA_69
-        print("[PASS] ZIP/CSV 69-feature upgrade, Zip Slip guard, CSV injection & SQLi guard")
+        print("[PASS] ZIP/CSV auto-detect (69 & 14), schema switch, Zip Slip, CSV injection & SQLi guard")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -223,7 +234,10 @@ def test_security_pentest_auth_and_traversal() -> None:
                 lambda: storage.add_dataset_images(bad, "rapi", []),
                 lambda: storage.delete_dataset_row(bad, 1),
                 lambda: storage.import_dataset_csv_69(bad, b""),
+                lambda: storage.import_dataset_csv_auto(bad, b""),
                 lambda: storage.import_dataset_zip_69(bad, b""),
+                lambda: storage.get_available_schemas(bad),
+                lambda: storage.set_active_schema(bad, SCHEMA_NB14),
                 lambda: storage.reset_dataset(bad),
                 lambda: storage.export_dataset_csv(bad),
                 lambda: storage.set_svm_c(bad, 10.0),

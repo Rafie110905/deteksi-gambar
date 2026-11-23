@@ -244,33 +244,79 @@ def _render_history_tab(storage: StorageManager, admin_token: str) -> None:
 
 
 def _render_dataset_tab(storage: StorageManager, admin_token: str) -> None:
-    st.subheader("🧠 Kelola Dataset & Upgrade ke 69 Fitur Notebook")
+    st.subheader("🧠 Kelola Dataset & Pilih Skema Aktif")
 
-    with st.expander("🚀 Upgrade / Impor Dataset 69 Fitur (Sesuai Notebook Bagian 10–12)", expanded=True):
+    # 1. Pemilih Skema Dataset Aktif (bisa pindah bolak-balik cv69 <-> nb14 <-> legacy14)
+    avail_schemas = storage.get_available_schemas(admin_token)
+    active_schema = storage.get_active_schema()
+    schema_labels = {
+        SCHEMA_69: "69 Fitur Lengkap (dataset_sepatu_fitur_lengkap.csv — Notebook 10.3)",
+        SCHEMA_NB14: "14 Fitur Notebook (dataset_sepatu_dengan_id.csv — Notebook 5)",
+        "legacy14": "14 Fitur Fallback (dataset_base.json)",
+    }
+
+    if avail_schemas:
+        with st.container(border=True):
+            st.markdown("**🔀 Pilih Skema Dataset Aktif**")
+            options = list(avail_schemas.keys())
+            default_idx = options.index(active_schema) if active_schema in options else 0
+            sel_col, btn_col = st.columns([2.5, 1])
+            with sel_col:
+                chosen_schema = st.selectbox(
+                    "Skema model yang digunakan untuk klasifikasi",
+                    options=options,
+                    index=default_idx,
+                    format_func=lambda s: f"{schema_labels.get(s, s)} · {avail_schemas[s]} data",
+                    key="admin_select_schema",
+                )
+            with btn_col:
+                st.write("")
+                st.write("")
+                if st.button(
+                    "Aktifkan Skema",
+                    type="primary",
+                    disabled=(chosen_schema == active_schema),
+                    width="stretch",
+                    key="btn_switch_schema",
+                ):
+                    try:
+                        storage.set_active_schema(admin_token, chosen_schema)
+                        st.session_state.pop("last_eval_report", None)
+                        st.success(f"Model berhasil berpindah ke skema `{chosen_schema}` dan dilatih ulang!")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Gagal mengganti skema: {exc}")
+
+    with st.expander("📤 Impor CSV Dataset (69 Fitur / 14 Fitur) atau ZIP Gambar", expanded=False):
         st.caption(
-            "Pilih salah satu: upload `dataset_sepatu_fitur_lengkap.csv` (hasil Colab bagian 10.3) "
-            "**atau** upload arsip `.zip` berisi folder `rapi/` dan `berantakan/` agar diekstrak otomatis ke 69 fitur."
+            "Upload CSV akan **otomatis mendeteksi** apakah filenya berformat **69 fitur** "
+            "(`dataset_sepatu_fitur_lengkap.csv`) atau **14 fitur** (`dataset_sepatu_dengan_id.csv`), "
+            "lalu langsung mengaktifkannya."
         )
         up_col1, up_col2 = st.columns(2)
 
         with up_col1:
-            st.markdown("**1. Upload CSV 69 Fitur**")
+            st.markdown("**1. Upload CSV Dataset (Auto 69 / 14 Fitur)**")
             csv_file = st.file_uploader(
-                "Pilih dataset_sepatu_fitur_lengkap.csv",
+                "Pilih file CSV (`dataset_sepatu_fitur_lengkap.csv` atau `dataset_sepatu_dengan_id.csv`)",
                 type=["csv"],
-                key="admin_upload_csv69",
+                key="admin_upload_csv_auto",
             )
-            if csv_file is not None and st.button("Impor CSV 69 Fitur", type="primary", key="btn_import_csv69"):
+            if csv_file is not None and st.button("Impor & Aktifkan CSV", type="primary", key="btn_import_csv_auto"):
                 try:
-                    n = storage.import_dataset_csv_69(admin_token, csv_file.getvalue(), replace_existing=True)
+                    imported_schema, n = storage.import_dataset_csv_auto(
+                        admin_token, csv_file.getvalue(), replace_existing=True
+                    )
                     st.session_state.pop("last_eval_report", None)
-                    st.success(f"Berhasil mengimpor {n} baris (69 fitur). Model otomatis dilatih ulang!")
+                    st.success(
+                        f"Berhasil mengimpor {n} baris ke skema `{imported_schema}`. Model otomatis aktif & dilatih ulang!"
+                    )
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Gagal impor CSV: {exc}")
 
         with up_col2:
-            st.markdown("**2. Upload ZIP Gambar (`rapi/` & `berantakan/`)**")
+            st.markdown("**2. Upload ZIP Gambar (`rapi/` & `berantakan/` → 69 Fitur)**")
             zip_file = st.file_uploader(
                 "Pilih file ZIP dataset gambar",
                 type=["zip"],
@@ -333,13 +379,18 @@ def _render_dataset_tab(storage: StorageManager, admin_token: str) -> None:
             width="stretch",
         )
     with d2:
-        confirm_reset = st.checkbox("Konfirmasi reset ke dataset bawaan", key="confirm_reset_ds")
+        confirm_reset = st.checkbox(
+            f"Konfirmasi reset skema aktif (`{active_schema}`) ke bawaan", key="confirm_reset_ds"
+        )
     with d3:
-        if st.button("♻️ Reset Dataset", disabled=not confirm_reset, width="stretch"):
-            schema, cnt = storage.reset_dataset(admin_token)
-            st.session_state.pop("last_eval_report", None)
-            st.success(f"Dataset direset ke bawaan ({cnt} data, skema `{schema}`).")
-            st.rerun()
+        if st.button("♻️ Reset Skema Aktif", disabled=not confirm_reset, width="stretch"):
+            try:
+                schema, cnt = storage.reset_dataset(admin_token, target_schema=active_schema)
+                st.session_state.pop("last_eval_report", None)
+                st.success(f"Skema `{schema}` berhasil direset ke file bawaan ({cnt} data).")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Gagal reset dataset: {exc}")
 
     if rows:
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
