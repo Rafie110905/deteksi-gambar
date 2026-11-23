@@ -5,3 +5,5 @@ __pycache__/
 data/
 .streamlit/secrets.toml
 docs/
+alur_deteksi_rapi.md
+dokumentasi.md
