@@ -382,8 +382,7 @@ Database tersimpan di `deteksi-gambar/data/app.db` (mode **WAL** agar aman untuk
 
 Disarankan menggunakan **Python 3.11 atau 3.12**.
 
-```powershell
-cd "c:\Users\dedyn\Downloads\psd\psd tugas\tugas gambar spatu\deteksi-gambar"
+```powershuser
 
 # (Opsional jika belum membuat virtual environment)
 py -3.12 -m venv .venv
@@ -445,7 +444,7 @@ Saat ini aplikasi langsung berjalan dengan `dataset_sepatu_dengan_id.csv` (**14 
 ### Menjalankan Suite Pengujian (Logika + Pen-Test Keamanan)
 
 ```powershell
-cd "c:\Users\dedyn\Downloads\psd\psd tugas\tugas gambar spatu\deteksi-gambar"
+cd "c:\Users\user\Downloads\psd\psd tugas\tugas gambar spatu\deteksi-gambar"
 .\.venv\Scripts\python.exe tests\test_security_and_logic.py
 ```
 
