@@ -424,6 +424,35 @@ ngrok http 8501
 
 Buka URL `https://...` yang dihasilkan di browser HP.
 
+### 8.3 Menjalankan di Server via Docker (Port `8091`)
+
+Panduan lengkap deployment server tersedia di **[`SETUP_DOCKER.md`](SETUP_DOCKER.md)**. Ringkasannya:
+
+```bash
+cd deteksi-gambar
+
+# 1. (Disarankan) Set password Admin awal yang kuat
+cp .env.example .env
+# Edit .env lalu ubah ADMIN_PASSWORD=...
+
+# 2. Build & jalankan container di background (port 8091)
+docker compose up -d --build
+
+# 3. Cek status container & healthcheck
+docker compose ps
+docker compose logs -f
+```
+
+- Aplikasi akan aktif di `http://<IP-SERVER>:8091` (healthcheck: `/_stcore/health`).
+- Data SQLite (`app.db`) dan foto tangkapan (`captures/`) disimpan persisten di Docker named volume `shoe_data` (`/app/data`), sehingga tetap aman saat container di-restart atau di-rebuild.
+- Container berjalan sebagai user non-root (`appuser`, UID `1000`).
+- **Jika diakses dari kamera HP via domain server**, pasang reverse proxy HTTPS (Nginx / Caddy / Traefik / Cloudflare Tunnel) menuju `http://127.0.0.1:8091` dengan meneruskan header WebSocket (`Upgrade` dan `Connection`). Contoh singkat untuk Caddy:
+  ```caddy
+  sepatu.domainanda.com {
+      reverse_proxy 127.0.0.1:8091
+  }
+  ```
+
 ---
 
 ## 9. Cara Upgrade ke Model Terbaik 69 Fitur (~86%)

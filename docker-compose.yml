@@ -1,0 +1,25 @@
+services:
+  streamlit-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: deteksi-sepatu-streamlit:1.0.0
+    container_name: deteksi-sepatu-streamlit
+    restart: unless-stopped
+    ports:
+      - "8091:8091"
+    environment:
+      - TZ=Asia/Jakarta
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - shoe_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8091/_stcore/health', timeout=3); assert r.status == 200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  shoe_data:
+    driver: local
