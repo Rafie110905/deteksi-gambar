@@ -41,6 +41,7 @@ from core.features import (
 )
 from core.model import ShoeClassifier, evaluate_model_cv
 from core.storage import StorageManager, sanitize_csv_cell
+from ui.sound import SoundEvent, _load_audio_data_uri
 
 
 def _make_jpeg_bytes(seed: int, size: tuple[int, int] = (128, 128), patterned: bool = False) -> bytes:
@@ -157,12 +158,26 @@ def test_storage_bootstrap_model_and_upgrade() -> None:
         all_hist = storage.list_history(token)
         assert len(all_hist) >= 1
 
-        # Verify thumbnail readable & deletable
+        # Verify thumbnail readable & deletable + latest history helper
         latest = all_hist[0]
+        latest_fast = storage.get_latest_history_item(token)
+        assert latest_fast is not None and latest_fast.id == latest.id
         thumb = storage.read_capture_bytes(token, latest.image_file)
         assert thumb is not None and len(thumb) > 100
         assert storage.delete_history_item(token, latest.id)
         assert storage.read_capture_bytes(token, latest.image_file) is None
+
+        # Verify sound assets & validation
+        rapi_uri = _load_audio_data_uri("rapi")
+        ber_uri = _load_audio_data_uri("berantakan")
+        assert rapi_uri.startswith("data:audio/mpeg;base64,") and len(rapi_uri) > 1000
+        assert ber_uri.startswith("data:audio/mpeg;base64,") and len(ber_uri) > 1000
+        try:
+            _load_audio_data_uri("../secret")
+            raise AssertionError("Should reject invalid audio label")
+        except ValueError:
+            pass
+        assert SoundEvent(event_id="e1", label="rapi").label == "rapi"
 
         # Test ZIP upgrade to 69 features (including malicious Zip Slip entries!)
         zbuf = io.BytesIO()
@@ -225,6 +240,7 @@ def test_security_pentest_auth_and_traversal() -> None:
         for bad in bad_tokens:
             calls = [
                 lambda: storage.list_history(bad),
+                lambda: storage.get_latest_history_item(bad),
                 lambda: storage.get_history_stats(bad),
                 lambda: storage.read_capture_bytes(bad, "any.jpg"),
                 lambda: storage.delete_history_item(bad, 1),

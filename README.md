@@ -74,9 +74,15 @@ deteksi-gambar/
 ├── ui/                              # Lapisan antarmuka pengguna (Streamlit UI)
 │   ├── __init__.py
 │   ├── styles.py                    # CSS responsif mobile-first & kartu hasil klasifikasi
+│   ├── sound.py                     # Notifikasi suara (Opsi 2 Lonceng Bandara + MP3 ElevenLabs)
 │   ├── camera_capture.py            # Komponen kamera jepret khusus (default kamera belakang HP)
-│   ├── scanner.py                   # Halaman Scanner (Jepret, Live Scan WebRTC, Upload)
-│   └── admin.py                     # Halaman Panel Admin (Login + 4 tab manajemen)
+│   ├── scanner.py                   # Halaman Scanner (Jepret, Live Scan WebRTC, Upload + Notif Suara)
+│   └── admin.py                     # Halaman Panel Admin (Login + Live Monitor Suara + 4 tab manajemen)
+│
+├── assets/
+│   └── audio/
+│       ├── rapi.mp3                 # Audio ucapan ElevenLabs untuk kondisi RAPI
+│       └── berantakan.mp3           # Audio ucapan ElevenLabs untuk kondisi BERANTAKAN
 │
 ├── tests/
 │   └── test_security_and_logic.py   # Suite pengujian otomatis (ML + logika + pen-test keamanan)

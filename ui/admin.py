@@ -7,6 +7,8 @@ Panel Admin terproteksi autentikasi untuk:
 """
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import streamlit as st
 
@@ -20,6 +22,7 @@ from core.auth import (
 from core.features import SCHEMA_69, SCHEMA_NB14
 from core.model import ShoeClassifier, evaluate_model_cv
 from core.storage import StorageManager
+from ui.sound import SoundEvent, render_sound_player
 
 
 def _render_login_gate(storage: StorageManager) -> None:
@@ -236,6 +239,12 @@ def _render_history_tab(storage: StorageManager, admin_token: str) -> None:
                         f"Berantakan: **{rec.prob_berantakan * 100:.1f}%**"
                     )
                 with col_del:
+                    if st.button("🔊 Putar", key=f"play_hist_{rec.id}", width="stretch"):
+                        st.session_state["admin_pending_sound_event"] = SoundEvent(
+                            event_id=f"adm_manual_{rec.id}_{int(time.time() * 1000)}",
+                            label=rec.predicted_label,
+                        )
+                        st.rerun()
                     if st.button("Hapus", key=f"del_hist_{rec.id}", width="stretch"):
                         storage.delete_history_item(admin_token, rec.id)
                         st.rerun()
@@ -470,6 +479,30 @@ def _render_settings_tab(storage: StorageManager, admin_token: str) -> None:
     )
 
 
+@st.fragment(run_every=4.0)
+def _admin_live_monitor_tick(storage: StorageManager, admin_token: str) -> None:
+    """Memeriksa apakah ada hasil klasifikasi baru dari halaman Public."""
+    if not verify_admin_token(admin_token):
+        return
+    latest = storage.get_latest_history_item(admin_token)
+    if latest is None:
+        return
+    last_seen = int(st.session_state.get("admin_last_seen_scan_id", 0))
+    if latest.id > last_seen:
+        st.session_state["admin_last_seen_scan_id"] = latest.id
+        st.session_state["admin_pending_sound_event"] = SoundEvent(
+            event_id=f"adm_live_{latest.id}",
+            label=latest.predicted_label,
+        )
+        st.session_state["admin_live_alert_banner"] = (
+            latest.predicted_label,
+            latest.confidence,
+            latest.source,
+            latest.created_at,
+        )
+        st.rerun()
+
+
 def render_admin_page(storage: StorageManager, classifier: ShoeClassifier) -> None:
     admin_token = st.session_state.get("admin_token")
     if not verify_admin_token(admin_token):
@@ -486,6 +519,9 @@ def render_admin_page(storage: StorageManager, classifier: ShoeClassifier) -> No
             logout_admin(admin_token)
             st.session_state.pop("admin_token", None)
             st.session_state.pop("last_eval_report", None)
+            st.session_state.pop("admin_last_seen_scan_id", None)
+            st.session_state.pop("admin_pending_sound_event", None)
+            st.session_state.pop("admin_live_alert_banner", None)
             st.rerun()
 
     if storage.is_default_password():
@@ -493,6 +529,46 @@ def render_admin_page(storage: StorageManager, classifier: ShoeClassifier) -> No
             "Keamanan: Password Admin masih menggunakan password default. "
             "Silakan ganti di tab **Pengaturan** atau atur `ADMIN_PASSWORD` di Streamlit Secrets."
         )
+
+    # Inisialisasi baseline ID terbaru agar riwayat lama tidak berbunyi saat baru login
+    latest_item = storage.get_latest_history_item(admin_token)
+    if "admin_last_seen_scan_id" not in st.session_state:
+        st.session_state["admin_last_seen_scan_id"] = latest_item.id if latest_item else 0
+
+    mon_c1, mon_c2, mon_c3 = st.columns([1.1, 1.2, 1.5])
+    with mon_c1:
+        admin_sound_enabled = st.toggle("🔊 Notif Suara Admin", value=True, key="admin_sound_enabled")
+    with mon_c2:
+        admin_live_monitor = st.toggle(
+            "📡 Live Monitor (Auto 4 dtk)",
+            value=True,
+            key="admin_live_monitor",
+            help="Otomatis mendeteksi hasil scan baru dari halaman Public dan membunyikan notif suara.",
+        )
+    with mon_c3:
+        if latest_item is not None and st.button(
+            f"🔊 Putar Hasil Terbaru ({latest_item.predicted_label.upper()})",
+            width="stretch",
+            key="btn_admin_replay_latest",
+        ):
+            st.session_state["admin_pending_sound_event"] = SoundEvent(
+                event_id=f"adm_latest_{latest_item.id}_{int(time.time() * 1000)}",
+                label=latest_item.predicted_label,
+            )
+
+    pending_admin_sound = st.session_state.pop("admin_pending_sound_event", None)
+    render_sound_player(key="admin_sound_player", event=pending_admin_sound, enabled=admin_sound_enabled)
+
+    live_banner = st.session_state.pop("admin_live_alert_banner", None)
+    if live_banner is not None:
+        b_label, b_conf, b_src, b_time = live_banner
+        if b_label == "rapi":
+            st.success(f"🔔 Hasil Scan Baru Masuk: **SEPATU RAPI** ({b_conf * 100:.1f}%) · {b_src} · {b_time}")
+        else:
+            st.error(f"🔔 Hasil Scan Baru Masuk: **SEPATU BERANTAKAN** ({b_conf * 100:.1f}%) · {b_src} · {b_time}")
+
+    if admin_live_monitor:
+        _admin_live_monitor_tick(storage, admin_token)
 
     tab_sum, tab_hist, tab_ds, tab_cfg = st.tabs(
         ["📊 Ringkasan & Evaluasi", "🗂️ History & Foto", "🧠 Kelola Dataset", "⚙️ Pengaturan"]

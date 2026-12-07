@@ -624,6 +624,27 @@ class StorageManager:
             for r in rows
         ]
 
+    def get_latest_history_item(self, admin_token: Optional[str]) -> Optional[HistoryRecord]:
+        """Mengambil 1 riwayat scan terbaru secara cepat (khusus Admin Live Monitor)."""
+        require_admin_token(admin_token)
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM scan_history ORDER BY id DESC LIMIT 1").fetchone()
+        if not r:
+            return None
+        return HistoryRecord(
+            id=int(r["id"]),
+            created_at=str(r["created_at"]),
+            source=str(r["source"]),
+            filename=str(r["filename"]),
+            predicted_label=str(r["predicted_label"]),
+            prob_rapi=float(r["prob_rapi"]),
+            prob_berantakan=float(r["prob_berantakan"]),
+            confidence=float(r["confidence"]),
+            model_schema=str(r["model_schema"]),
+            image_file=r["image_file"],
+            image_sha256=r["image_sha256"],
+        )
+
     def get_history_stats(self, admin_token: Optional[str]) -> Dict[str, int]:
         require_admin_token(admin_token)
         with self._connect() as conn:

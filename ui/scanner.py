@@ -22,6 +22,7 @@ from core.features import compute_sha256, decode_image_bytes
 from core.model import PredictionResult, ShoeClassifier
 from core.storage import StorageManager
 from ui.camera_capture import render_rear_camera_capture
+from ui.sound import SoundEvent, render_sound_player
 from ui.styles import render_schema_badge, render_verdict_card
 
 try:
@@ -205,7 +206,7 @@ def _process_and_save_once(
     session_sha_key: str,
     classifier: ShoeClassifier,
     storage: StorageManager,
-) -> Tuple[np.ndarray, PredictionResult, bool]:
+) -> Tuple[np.ndarray, PredictionResult, bool, str]:
     """Mendekode gambar, memprediksi, dan menyimpan ke history sekali per gambar unik."""
     img_bgr = decode_image_bytes(raw_bytes)
     img_hash = compute_sha256(raw_bytes)
@@ -225,19 +226,63 @@ def _process_and_save_once(
             image_sha256=img_hash,
         )
         st.session_state[session_sha_key] = img_hash
-    return img_bgr, result, not already_saved
+    return img_bgr, result, not already_saved, img_hash
+
+
+@st.fragment(run_every=2.0)
+def _render_live_status_monitor(processor: LiveShoeProcessor, sound_enabled: bool) -> None:
+    """Memantau hasil live scan berkala dan memutar notif suara saat status berubah."""
+    latest_res, _, auto_cnt = processor.get_latest_snapshot()
+    if auto_cnt > 0:
+        st.caption(f"Auto-simpan telah mencatat **{auto_cnt}** hasil pada sesi ini.")
+
+    if latest_res is None:
+        return
+
+    is_rapi = latest_res.label == "rapi"
+    badge = "✅ **SEPATU RAPI**" if is_rapi else "⚠️ **SEPATU BERANTAKAN**"
+    (st.success if is_rapi else st.error)(
+        f"{badge} — Keyakinan **{latest_res.confidence * 100:.1f}%** "
+        f"(Rapi {latest_res.prob_rapi * 100:.0f}% | Berantakan {latest_res.prob_berantakan * 100:.0f}%)"
+    )
+
+    now = time.monotonic()
+    last_label = st.session_state.get("live_last_sound_label")
+    last_ts = float(st.session_state.get("live_last_sound_ts", 0.0))
+    cooldown_ok = (now - last_ts) >= 9.5
+    live_event: Optional[SoundEvent] = None
+
+    if sound_enabled and latest_res.label != last_label and cooldown_ok:
+        st.session_state["live_last_sound_label"] = latest_res.label
+        st.session_state["live_last_sound_ts"] = now
+        live_event = SoundEvent(
+            event_id=f"live_{int(time.time() * 1000)}_{latest_res.label}",
+            label=latest_res.label,
+        )
+
+    if live_event is not None:
+        render_sound_player(key="public_live_sound_player", event=live_event, enabled=sound_enabled)
 
 
 def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> None:
     st.title("👟 Deteksi Kerapian Sepatu")
-    summary = storage.get_public_summary()
-    render_schema_badge(summary["active_schema"], summary["n_features"], summary["total_dataset"])
+    top_col1, top_col2 = st.columns([2.5, 1.2])
+    with top_col1:
+        summary = storage.get_public_summary()
+        render_schema_badge(summary["active_schema"], summary["n_features"], summary["total_dataset"])
+    with top_col2:
+        sound_enabled = st.toggle("🔊 Notif Suara Otomatis", value=True, key="public_sound_enabled")
+
+    sound_slot = st.container()
+    pending_public_sound: Optional[SoundEvent] = None
 
     if not classifier.is_ready:
         st.error(
             "Model klasifikasi belum siap karena jumlah dataset kurang dari 5 gambar per kelas "
             "(`rapi` & `berantakan`). Silakan lengkapi dataset melalui **Menu Admin**."
         )
+        with sound_slot:
+            render_sound_player(key="public_sound_player", event=None, enabled=sound_enabled)
         return
 
     tab_capture, tab_live, tab_upload = st.tabs(
@@ -253,7 +298,7 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
         captured_bytes = render_rear_camera_capture(key="shoe_camera_capture")
         if captured_bytes is not None:
             try:
-                img_bgr, result, newly_saved = _process_and_save_once(
+                img_bgr, result, newly_saved, img_hash = _process_and_save_once(
                     raw_bytes=captured_bytes,
                     filename="kamera_jepret.jpg",
                     source="kamera_jepret",
@@ -266,6 +311,12 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                     result,
                     newly_saved,
                 )
+                if st.session_state.get("last_capture_sound_sha") != img_hash:
+                    st.session_state["last_capture_sound_sha"] = img_hash
+                    pending_public_sound = SoundEvent(
+                        event_id=f"cap_{img_hash[:16]}",
+                        label=result.label,
+                    )
             except ValueError as exc:
                 st.error(str(exc))
             except Exception as exc:
@@ -289,7 +340,7 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
     with tab_live:
         st.caption(
             "Mode **Live Scan** memindai **kamera belakang HP** secara real-time dan menampilkan status "
-            "`RAPI` / `BERANTAKAN` langsung di layar video. Di HP wajib dibuka lewat **HTTPS** (mis. Streamlit Cloud)."
+            "`RAPI` / `BERANTAKAN` langsung di layar video. Suara otomatis berbunyi saat status berubah (jeda ~10 dtk)."
         )
         if not WEBRTC_AVAILABLE:
             st.warning(
@@ -366,9 +417,7 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                         key="btn_refresh_live",
                     )
 
-                latest_res, latest_frame, auto_cnt = webrtc_ctx.video_processor.get_latest_snapshot()
-                if auto_cnt > 0:
-                    st.caption(f"Auto-simpan telah mencatat **{auto_cnt}** hasil pada sesi ini.")
+                latest_res, latest_frame, _ = webrtc_ctx.video_processor.get_latest_snapshot()
 
                 if save_now:
                     if latest_res is None or latest_frame is None:
@@ -386,6 +435,12 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                         )
                         st.success("Hasil live scan & fotonya berhasil dicatat ke riwayat Admin!")
                         render_verdict_card(latest_res, extra_note="Baru saja disimpan ke riwayat Admin.")
+                        st.session_state["live_last_sound_label"] = latest_res.label
+                        st.session_state["live_last_sound_ts"] = time.monotonic()
+                        pending_public_sound = SoundEvent(
+                            event_id=f"livesave_{int(time.time() * 1000)}_{latest_res.label}",
+                            label=latest_res.label,
+                        )
                 elif refresh_live:
                     if latest_res is None:
                         st.info("Kamera sedang memproses frame pertama...")
@@ -394,6 +449,12 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                             latest_res,
                             extra_note="Cuplikan live terbaru (tekan Simpan jika ingin mencatat ke history).",
                         )
+                        pending_public_sound = SoundEvent(
+                            event_id=f"livemanual_{int(time.time() * 1000)}_{latest_res.label}",
+                            label=latest_res.label,
+                        )
+
+                _render_live_status_monitor(webrtc_ctx.video_processor, sound_enabled)
 
     # -------------------------------------------------------------- TAB 3: UPLOAD GAMBAR
     with tab_upload:
@@ -406,7 +467,7 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
         if uploaded is not None:
             try:
                 raw_bytes = uploaded.getvalue()
-                img_bgr, result, newly_saved = _process_and_save_once(
+                img_bgr, result, newly_saved, img_hash = _process_and_save_once(
                     raw_bytes=raw_bytes,
                     filename=uploaded.name,
                     source="upload",
@@ -414,6 +475,12 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                     classifier=classifier,
                     storage=storage,
                 )
+                if st.session_state.get("last_upload_sound_sha") != img_hash:
+                    st.session_state["last_upload_sound_sha"] = img_hash
+                    pending_public_sound = SoundEvent(
+                        event_id=f"up_{img_hash[:16]}",
+                        label=result.label,
+                    )
                 col_img, col_res = st.columns([1, 1.1])
                 with col_img:
                     st.image(
@@ -432,3 +499,6 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                 st.error(str(exc))
             except Exception as exc:
                 st.error(f"Gagal memproses file gambar: {exc}")
+
+    with sound_slot:
+        render_sound_player(key="public_sound_player", event=pending_public_sound, enabled=sound_enabled)

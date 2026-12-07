@@ -27,8 +27,9 @@ RUN groupadd --gid 1000 appuser \
     && mkdir -p /app/data/captures \
     && chown -R appuser:appuser /app
 
-# Salin kode aplikasi dan dataset bawaan
+# Salin kode aplikasi, aset audio, dan dataset bawaan
 COPY --chown=appuser:appuser .streamlit/ ./.streamlit/
+COPY --chown=appuser:appuser assets/ ./assets/
 COPY --chown=appuser:appuser core/ ./core/
 COPY --chown=appuser:appuser ui/ ./ui/
 COPY --chown=appuser:appuser streamlit_app.py ./
