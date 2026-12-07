@@ -1,0 +1,8 @@
+format: jb-book
+root: index
+chapters:
+  - file: metodologi
+  - file: dataset
+  - file: Klasifikasi_Biner_Citra_Sepatu_Rapih_&_Berantakan (2)
+  - file: aplikasi
+

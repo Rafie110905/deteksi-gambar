@@ -10,3 +10,4 @@ opencv-python-headless
 streamlit>=1.45.0
 streamlit-webrtc>=0.47.7
 av
+jupyter-book>=1.0,<2
