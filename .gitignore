@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 data/
+.env
 .streamlit/secrets.toml
 _build/
 .jupyter_cache/

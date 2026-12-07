@@ -1,0 +1,17 @@
+.venv/
+.git/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+data/
+.env
+.streamlit/secrets.toml
+docs/
+tests/
+*.ipynb
+*.zip
+*.md
+alur_deteksi_rapi.md
+dokumentasi.md
+app.py

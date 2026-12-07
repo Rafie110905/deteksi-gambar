@@ -291,7 +291,7 @@ Bertanggung jawab mengelola seluruh baca/tulis data secara thread-safe (`threadi
   - **Pencatatan Scan Publik (Append-Only)**: `record_scan(...)` — Menyimpan thumbnail JPEG bersih ber-UUID ke `data/captures/` dan memasukkan baris baru ke `scan_history` (dengan FIFO pruning maksimal 2.000 baris agar disk tidak penuh).
   - **Operasi Khusus Admin (Wajib `require_admin_token`)**:
     - Riwayat: `list_history()`, `get_history_stats()`, `read_capture_bytes()`, `delete_history_item()`, `clear_history()`, `export_history_csv()`.
-    - Dataset: `list_dataset_rows()`, `add_dataset_images()`, `delete_dataset_row()`, `import_dataset_csv_69()`, `import_dataset_zip_69()` (dengan proteksi Zip Slip & Zip Bomb maks 200 MB / 2.000 file), `reset_dataset()`, `export_dataset_csv()`.
+    - Dataset: `get_available_schemas()`, `set_active_schema()` (pindah bolak-balik `cv69` ↔ `nb14` ↔ `legacy14`), `list_dataset_rows()`, `add_dataset_images()`, `delete_dataset_row()`, `import_dataset_csv_auto()` (deteksi otomatis CSV 69 fitur atau 14 fitur `dataset_sepatu_dengan_id.csv`), `import_dataset_csv_69()`, `import_dataset_zip_69()` (dengan proteksi Zip Slip & Zip Bomb maks 200 MB / 2.000 file), `reset_dataset(target_schema=...)`, `export_dataset_csv()`.
     - Pengaturan: `set_svm_c()`, `save_admin_password_hash_internal()`.
   - **Proteksi Path**: `_safe_capture_path(filename)` memastikan file yang dibaca/dihapus hanya `.jpg` yang benar-benar berada di dalam `data/captures/`.
 
@@ -382,8 +382,7 @@ Database tersimpan di `deteksi-gambar/data/app.db` (mode **WAL** agar aman untuk
 
 Disarankan menggunakan **Python 3.11 atau 3.12**.
 
-```powershell
-cd "c:\Users\dedyn\Downloads\psd\psd tugas\tugas gambar spatu\deteksi-gambar"
+```powershuser
 
 # (Opsional jika belum membuat virtual environment)
 py -3.12 -m venv .venv
@@ -425,6 +424,35 @@ ngrok http 8501
 
 Buka URL `https://...` yang dihasilkan di browser HP.
 
+### 8.3 Menjalankan di Server via Docker (Port `8091`)
+
+Panduan lengkap deployment server tersedia di **[`SETUP_DOCKER.md`](SETUP_DOCKER.md)**. Ringkasannya:
+
+```bash
+cd deteksi-gambar
+
+# 1. (Disarankan) Set password Admin awal yang kuat
+cp .env.example .env
+# Edit .env lalu ubah ADMIN_PASSWORD=...
+
+# 2. Build & jalankan container di background (port 8091)
+docker compose up -d --build
+
+# 3. Cek status container & healthcheck
+docker compose ps
+docker compose logs -f
+```
+
+- Aplikasi akan aktif di `http://<IP-SERVER>:8091` (healthcheck: `/_stcore/health`).
+- Data SQLite (`app.db`) dan foto tangkapan (`captures/`) disimpan persisten di Docker named volume `shoe_data` (`/app/data`), sehingga tetap aman saat container di-restart atau di-rebuild.
+- Container berjalan sebagai user non-root (`appuser`, UID `1000`).
+- **Jika diakses dari kamera HP via domain server**, pasang reverse proxy HTTPS (Nginx / Caddy / Traefik / Cloudflare Tunnel) menuju `http://127.0.0.1:8091` dengan meneruskan header WebSocket (`Upgrade` dan `Connection`). Contoh singkat untuk Caddy:
+  ```caddy
+  sepatu.domainanda.com {
+      reverse_proxy 127.0.0.1:8091
+  }
+  ```
+
 ---
 
 ## 9. Cara Upgrade ke Model Terbaik 69 Fitur (~86%)
@@ -445,7 +473,7 @@ Saat ini aplikasi langsung berjalan dengan `dataset_sepatu_dengan_id.csv` (**14 
 ### Menjalankan Suite Pengujian (Logika + Pen-Test Keamanan)
 
 ```powershell
-cd "c:\Users\dedyn\Downloads\psd\psd tugas\tugas gambar spatu\deteksi-gambar"
+cd "c:\Users\user\Downloads\psd\psd tugas\tugas gambar spatu\deteksi-gambar"
 .\.venv\Scripts\python.exe tests\test_security_and_logic.py
 ```
 
