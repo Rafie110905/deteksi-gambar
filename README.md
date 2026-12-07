@@ -1,5 +1,11 @@
 # 👟 Deteksi Kerapian Sepatu (RAPI vs BERANTAKAN)
 
+## 🌐 Website Jupyter Book
+
+Website statis proyek dapat dibuka melalui:
+
+**https://rafie110905.github.io/deteksi-gambar/**
+
 Aplikasi web **Computer Vision & Machine Learning** berbasis **Streamlit** untuk mendeteksi apakah susunan sepatu **RAPI** atau **BERANTAKAN** langsung melalui **kamera belakang HP** (mode jepret maupun *live scan* real-time) atau unggah foto, lengkap dengan **Panel Admin terproteksi** untuk memantau riwayat klasifikasi, melihat foto yang dideteksi, mengevaluasi akurasi model, dan mengelola dataset latih.
 
 > Dokumen ini ditulis agar siapa pun yang baru pertama kali membuka proyek ini dapat langsung memahami **apa proyek ini**, **bagaimana alurnya bekerja**, **bagaimana model ML-nya bekerja**, hingga **fungsi detail setiap file dan fungsi di dalam kode**.
