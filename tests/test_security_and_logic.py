@@ -39,6 +39,7 @@ from core.features import (
     extract_features_69,
     extract_features_nb14,
 )
+from core.esp32 import set_esp32_led, validate_esp32_url
 from core.model import ShoeClassifier, evaluate_model_cv
 from core.storage import StorageManager, sanitize_csv_cell
 from ui.sound import SoundEvent, _load_audio_data_uri
@@ -324,9 +325,69 @@ def test_security_pentest_auth_and_traversal() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_esp32_client_and_ssrf_guard():
+    # Valid local/LAN targets
+    assert validate_esp32_url("192.168.4.1") == "http://192.168.4.1"
+    assert validate_esp32_url("http://192.168.4.1/") == "http://192.168.4.1"
+    assert validate_esp32_url("http://shoesense-cam.local") == "http://shoesense-cam.local"
+    assert validate_esp32_url("http://10.0.0.15:8080") == "http://10.0.0.15:8080"
+
+    # SSRF / unsafe URLs must be rejected
+    bad_urls = [
+        "",
+        "https://192.168.4.1",
+        "file:///etc/passwd",
+        "http://127.0.0.1:8091",
+        "http://localhost:8501",
+        "http://169.254.169.254",
+        "http://8.8.8.8",
+        "http://google.com",
+        "http://user:pass@192.168.4.1",
+        "http://192.168.4.1/capture?x=1",
+    ]
+    for bad in bad_urls:
+        try:
+            validate_esp32_url(bad)
+            raise AssertionError(f"Unsafe ESP32 URL should be rejected: {bad}")
+        except ValueError:
+            pass
+
+    # LED state validation
+    try:
+        set_esp32_led("http://192.168.4.1", "blink")
+        raise AssertionError("Invalid LED state must be rejected")
+    except ValueError:
+        pass
+
+    # Storage source "esp32_cam" must be preserved
+    tmp = Path(tempfile.mkdtemp(prefix="shoe_esp32_"))
+    try:
+        storage = StorageManager(base_dir=tmp, default_admin_password="AdminStrongPassword!")
+        img = np.full((64, 64, 3), 120, dtype=np.uint8)
+        storage.record_scan(
+            source="esp32_cam",
+            filename="esp32_test.jpg",
+            predicted_label="rapi",
+            prob_rapi=0.9,
+            prob_berantakan=0.1,
+            confidence=0.9,
+            model_schema="nb14",
+            img_bgr=img,
+        )
+        ok, _, token = login_admin("AdminStrongPassword!", storage.get_admin_password_hash(), client_key="esp_test")
+        assert ok and token
+        rows = storage.list_history(token, source_filter="esp32_cam")
+        assert len(rows) == 1 and rows[0].source == "esp32_cam"
+        logout_admin(token)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("[PASS] ESP32 URL/SSRF guard, LED validation & esp32_cam history source")
+
+
 if __name__ == "__main__":
     test_feature_extraction()
     test_malformed_and_oversized_images()
     test_storage_bootstrap_model_and_upgrade()
     test_security_pentest_auth_and_traversal()
+    test_esp32_client_and_ssrf_guard()
     print("\nALL LOGIC & SECURITY PEN-TESTS PASSED 100%!")

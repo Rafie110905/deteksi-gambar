@@ -22,6 +22,7 @@ from core.features import compute_sha256, decode_image_bytes
 from core.model import PredictionResult, ShoeClassifier
 from core.storage import StorageManager
 from ui.camera_capture import render_rear_camera_capture
+from ui.esp32_scanner import render_esp32_tab
 from ui.sound import SoundEvent, render_sound_player
 from ui.styles import render_schema_badge, render_verdict_card
 
@@ -285,8 +286,8 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
             render_sound_player(key="public_sound_player", event=None, enabled=sound_enabled)
         return
 
-    tab_capture, tab_live, tab_upload = st.tabs(
-        ["📷 Jepret Kamera", "🎥 Live Scan (Real-Time)", "🖼️ Upload Gambar"]
+    tab_capture, tab_live, tab_upload, tab_esp32 = st.tabs(
+        ["📷 Jepret Kamera", "🎥 Live Scan (Real-Time)", "🖼️ Upload Gambar", "📡 ESP32-CAM"]
     )
 
     # -------------------------------------------------------------- TAB 1: JEPRET KAMERA (DEFAULT BELAKANG)
@@ -499,6 +500,12 @@ def render_scanner_page(storage: StorageManager, classifier: ShoeClassifier) -> 
                 st.error(str(exc))
             except Exception as exc:
                 st.error(f"Gagal memproses file gambar: {exc}")
+
+    # -------------------------------------------------------------- TAB 4: ESP32-CAM
+    with tab_esp32:
+        esp32_sound = render_esp32_tab(storage, classifier)
+        if esp32_sound is not None:
+            pending_public_sound = esp32_sound
 
     with sound_slot:
         render_sound_player(key="public_sound_player", event=pending_public_sound, enabled=sound_enabled)

@@ -141,12 +141,13 @@ def _render_history_tab(storage: StorageManager, admin_token: str) -> None:
     with f2:
         source_filter = st.selectbox(
             "Filter Sumber",
-            options=["semua", "kamera_jepret", "live_scan", "upload", "legacy_import"],
+            options=["semua", "kamera_jepret", "live_scan", "upload", "esp32_cam", "legacy_import"],
             format_func=lambda x: {
                 "semua": "Semua Sumber",
                 "kamera_jepret": "📷 Kamera Jepret",
                 "live_scan": "🎥 Live Scan",
                 "upload": "🖼️ Upload",
+                "esp32_cam": "📡 ESP32-CAM",
                 "legacy_import": "📦 Riwayat Lama",
             }[x],
             key="hist_filter_source",

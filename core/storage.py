@@ -523,7 +523,7 @@ class StorageManager:
         Mencatat hasil klasifikasi baru secara append-only (digunakan halaman Scanner publik).
         Menyimpan thumbnail JPEG ter-sanitasi dengan nama UUIDv4.
         """
-        allowed_sources = {"kamera_jepret", "live_scan", "upload"}
+        allowed_sources = {"kamera_jepret", "live_scan", "upload", "esp32_cam"}
         safe_source = source if source in allowed_sources else "upload"
         safe_label = predicted_label if predicted_label in LABEL_TO_INT else "rapi"
         safe_name = Path(filename or "scan.jpg").name[:160]
